@@ -36,6 +36,28 @@ class ResourcePathTests(unittest.TestCase):
 
 
 class TrayIconTests(unittest.TestCase):
+    def test_shell_files_include_small_icons_at_fractional_dpi_sizes(self):
+        from PIL import Image
+        with Image.open(get_resource_path("assets", "icon.ico")) as ico:
+            for n in (16, 20, 24, 28, 32, 40, 48, 64, 256):
+                self.assertIn((n, n), ico.ico.sizes())
+            with Image.open(get_resource_path("assets", "tray_icon.png")) as tray:
+                self.assertEqual(ico.ico.getimage((32, 32)).convert("RGBA").tobytes(), tray.convert("RGBA").tobytes())
+
+    def test_official_marks_have_matched_visible_area_and_centres(self):
+        from gui.icons import application_icon
+        from PIL import Image, ImageChops
+        areas = []
+        for name in ("antigravity", "codex"):
+            rendered = application_icon(name).cget("light_image").resize((108, 108), Image.Resampling.LANCZOS)
+            ink = rendered.getchannel("A")
+            if name == "antigravity":
+                ink = ImageChops.multiply(ink, rendered.convert("HSV").getchannel("S"))
+            left, top, right, bottom = ink.point(lambda x: 255 if x > 20 else 0).getbbox()
+            self.assertAlmostEqual((left + right) / 2, 54, delta=1)
+            self.assertAlmostEqual((top + bottom) / 2, 54, delta=1)
+            areas.append((right - left) * (bottom - top))
+        self.assertLess(abs(areas[0] / areas[1] - 1), 0.04)
     def _manager(self, icon_path):
         return TrayManager(icon_path, lambda: None, lambda: None)
 
@@ -123,6 +145,7 @@ class CodexUpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             config = ConfigManager(os.path.join(root, "config.json"))
             current_exe = os.path.join(root, "OpenAI.Codex_new", "app", "ChatGPT.exe")
+            config.config["proxy"]["mode"] = "external"
             os.makedirs(os.path.dirname(current_exe), exist_ok=True)
             with open(current_exe, "wb") as handle:
                 handle.write(b"test")
@@ -141,6 +164,7 @@ class CodexUpdateTests(unittest.TestCase):
     def test_launch_uses_refreshed_codex_path(self):
         with tempfile.TemporaryDirectory() as root:
             config = ConfigManager(os.path.join(root, "config.json"))
+            config.config["proxy"]["mode"] = "external"
             current_exe = os.path.join(root, "OpenAI.Codex_new", "app", "ChatGPT.exe")
             os.makedirs(os.path.dirname(current_exe), exist_ok=True)
             with open(current_exe, "wb") as handle:
@@ -175,6 +199,16 @@ class CodexUpdateTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform.startswith("win"), "Windows UI regression test")
 class WindowLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.config = ConfigManager(os.path.join(directory.name, "config.json"))
+        self.config.config["proxy"]["mode"] = "external"
+        self.config.save()
+        factory = mock.patch("gui.main_window.ConfigManager", return_value=self.config)
+        factory.start()
+        self.addCleanup(factory.stop)
+
     def _wait_until(self, app, ready):
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
@@ -433,6 +467,13 @@ class WindowLifecycleTests(unittest.TestCase):
                     )
                     app.update()
                     self.assertAlmostEqual(app.winfo_width(), MIN_WINDOW_WIDTH * scale, delta=2)
+                    self.assertEqual(app.title(), "")
+                    buttons = (app.launch_all_btn, app.stop_all_btn, app.toggle_log_btn)
+                    before = [(b.winfo_rootx(), b.winfo_rooty()) for b in buttons]
+                    for _ in range(4):
+                        app.toggle_log_btn.invoke()
+                        app.update()
+                        self.assertEqual([(b.winfo_rootx(), b.winfo_rooty()) for b in buttons], before)
                     controls = [app.preset_combo, app.toggle_log_btn, app.stop_all_btn]
                     for card in app.app_cards.values():
                         self.assertEqual(card.cget("corner_radius"), CARD_RADIUS)

@@ -10,6 +10,7 @@ dist/
 .harness-release-*/
 *.spec
 assets/package-launcher.exe
+assets/mihomo/
 
 # Local runtime state
 config.json

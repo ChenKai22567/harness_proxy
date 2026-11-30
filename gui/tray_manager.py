@@ -5,6 +5,28 @@ from PIL import Image, ImageDraw
 import pystray
 
 from gui.theme import COLOR_ACCENT
+from gui.shell_icons import icon_size, load_icon, user32
+
+
+class _TrayIcon(pystray.Icon):
+    """Supply pystray with an HICON sized for Explorer's notification area."""
+
+    def __init__(self, *args, ico_path, **kwargs):
+        self._ico_path = ico_path
+        self._frame_size = None
+        super().__init__(*args, **kwargs)
+
+    def _assert_icon_handle(self):
+        size = icon_size(user32.FindWindowW("Shell_TrayWnd", None), small=True)
+        if self._icon_handle and self._frame_size == size:
+            return
+        handle = load_icon(self._ico_path, size)
+        if handle:
+            self._release_icon()
+            self._icon_handle = handle
+            self._frame_size = size
+        else:
+            super()._assert_icon_handle()
 
 class TrayManager:
     def __init__(
@@ -83,11 +105,12 @@ class TrayManager:
 
         def _run():
             image = self._create_image()
-            self.icon = pystray.Icon(
+            self.icon = _TrayIcon(
                 "HarnessProxyLauncher",
                 image,
                 "Harness代理启动",
-                menu=self._build_menu()
+                menu=self._build_menu(),
+                ico_path=os.path.join(os.path.dirname(self.app_icon_path), "icon.ico"),
             )
             self.icon.run()
 

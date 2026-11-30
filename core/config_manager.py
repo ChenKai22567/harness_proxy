@@ -35,6 +35,7 @@ def get_resource_path(*parts: str) -> str:
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "proxy": {
+        "mode": "builtin",
         "host": "127.0.0.1",
         "port": 7890,
         "preset": "Clash / Mihomo (7890)",
@@ -94,6 +95,8 @@ class ConfigManager:
                 try:
                     with open(self.config_file, "r", encoding="utf-8") as f:
                         data = json.load(f)
+                    # Configurations written before embedded routing used an external port.
+                    data.setdefault("proxy", {}).setdefault("mode", "external")
                     self.config = self._normalize(self._deep_merge(DEFAULT_CONFIG, data))
                 except Exception as e:
                     print(f"[ConfigManager] Error reading config file, using defaults: {e}")
@@ -176,6 +179,8 @@ class ConfigManager:
     def _normalize(self, config: Dict[str, Any]) -> Dict[str, Any]:
         """Repair harmless stale values while retaining every unknown key."""
         proxy = config.setdefault("proxy", {})
+        if proxy.get("mode") not in ("builtin", "external"):
+            proxy["mode"] = "external"
         proxy["host"] = str(proxy.get("host") or "127.0.0.1").strip()
         try:
             proxy["port"] = max(1, min(65535, int(proxy.get("port", 7890))))

@@ -4,8 +4,10 @@ import customtkinter as ctk
 
 from core.config_manager import get_resource_path
 from gui.native_window import OpaqueWindow, disable_native_transitions
+from gui.icons import glyph
 from gui.theme import (
     COLOR_BG,
+    COLOR_CARD_BORDER,
     COLOR_TEXT_HEADING,
     COLOR_TEXT_PRIMARY,
     FONT_FAMILY,
@@ -15,12 +17,25 @@ from gui.theme import (
 from gui.widgets import ActionButton
 
 
+def page_header(parent, title, icon):
+    band = ctk.CTkFrame(parent, fg_color=COLOR_BG, corner_radius=0)
+    band.pack(fill="x")
+    inner = ctk.CTkFrame(band, fg_color="transparent")
+    inner.pack(fill="x", padx=WINDOW_PADDING, pady=(6, 12))
+    ctk.CTkLabel(inner, text="", image=glyph(icon, 32), width=32, height=32).pack(side="left")
+    ctk.CTkLabel(inner, text=title, anchor="w", text_color=COLOR_TEXT_HEADING,
+                 font=ctk.CTkFont(family=FONT_FAMILY, size=20, weight="bold")).pack(side="left", padx=(10, 0))
+    ctk.CTkFrame(band, height=1, corner_radius=0, fg_color=COLOR_CARD_BORDER).pack(fill="x", padx=WINDOW_PADDING)
+    return inner
+
+
 class DialogSurface(OpaqueWindow, ctk.CTkToplevel):
     """Lay out the whole dialog before its first native paint."""
 
     def __init__(self, parent):
         super().__init__(parent)
         self.withdraw()
+        self.title("")
         self._parent = parent
         self.transient(parent)
         self.configure(fg_color=COLOR_BG)
@@ -68,16 +83,13 @@ class Prompt(DialogSurface):
     def __init__(self, parent, title: str, message: str, confirm: bool):
         super().__init__(parent)
         self.confirmed = False
-        self.title(title)
+        self.iconname(title)
         self.resizable(False, False)
-        ctk.CTkLabel(
-            self, text=title, anchor="w", text_color=COLOR_TEXT_HEADING,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=18, weight="bold"),
-        ).pack(fill="x", padx=WINDOW_PADDING, pady=(16, 6))
+        page_header(self, title, "notice")
         ctk.CTkLabel(
             self, text=message, height=20, anchor="w", justify="left", wraplength=420,
             text_color=COLOR_TEXT_PRIMARY, font=ctk.CTkFont(family=FONT_FAMILY, size=13),
-        ).pack(fill="x", padx=WINDOW_PADDING)
+        ).pack(fill="x", padx=WINDOW_PADDING, pady=(14, 3))
         actions = ctk.CTkFrame(self, fg_color="transparent")
         actions.pack(fill="x", padx=WINDOW_PADDING, pady=(SECTION_GAP, 16))
         primary = ActionButton(

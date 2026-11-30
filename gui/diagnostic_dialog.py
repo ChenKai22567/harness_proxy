@@ -3,7 +3,7 @@ from urllib.parse import urlsplit
 
 import customtkinter as ctk
 
-from gui.dialog_base import DialogSurface, replace_content
+from gui.dialog_base import DialogSurface, page_header, replace_content
 from gui.theme import *  # noqa: F401,F403 - shared design tokens
 from gui.widgets import ActionButton
 
@@ -25,22 +25,19 @@ class DiagnosticDialog(DialogSurface):
         self._report = None
 
         caption = f"{app_name} 预检"
-        self.title(caption)
+        self.report_title = caption
+        self.iconname(caption)
         self.minsize(524, 350)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.bind("<Escape>", self.close)
 
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.pack(fill="x", padx=WINDOW_PADDING, pady=(16, SECTION_GAP))
-        ctk.CTkLabel(
-            header, text=caption, anchor="w", text_color=COLOR_TEXT_HEADING,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=21, weight="bold"),
-        ).pack(fill="x")
+        page_header(self, caption, "pulse")
         self.summary = ctk.CTkLabel(
-            header, text="", anchor="nw", justify="left", wraplength=465, height=38,
+            self, text="", anchor="w", justify="left", wraplength=465, height=34, padx=12,
+            fg_color=COLOR_CARD_SOFT, corner_radius=BUTTON_RADIUS,
             text_color=COLOR_TEXT_MUTED, font=ctk.CTkFont(family=FONT_FAMILY, size=13),
         )
-        self.summary.pack(fill="x", pady=(3, 0))
+        self.summary.pack(fill="x", padx=WINDOW_PADDING, pady=(10, 6))
 
         self.body = ctk.CTkScrollableFrame(
             self, fg_color=COLOR_BG, scrollbar_button_color=COLOR_SCROLLBAR,
@@ -110,7 +107,9 @@ class DiagnosticDialog(DialogSurface):
         self._report = self._prepared_report
         self.body._parent_canvas.yview_moveto(0)
         summary, color = self._summary_value
-        self.summary.configure(text=summary, text_color=color)
+        surface = {COLOR_SUCCESS_TEXT: COLOR_SUCCESS_BG, COLOR_ERROR_TEXT: COLOR_ERROR_BG,
+                   COLOR_WARN_TEXT: COLOR_WARN_BG}.get(color, COLOR_CARD_SOFT)
+        self.summary.configure(text=summary, text_color=color, fg_color=surface)
         self._busy = False
         self.retry_btn.configure(state="normal", text="复检")
         self.copy_btn.configure(state="normal")
@@ -124,17 +123,17 @@ class DiagnosticDialog(DialogSurface):
             self._prepared_report, corner_radius=CARD_RADIUS, fg_color=COLOR_CARD_BG, border_width=1,
             border_color=COLOR_CARD_BORDER,
         )
-        card.pack(fill="x", pady=(0, 8))
+        card.pack(fill="x", pady=(0, SECTION_GAP))
         ctk.CTkLabel(
             card, text=title, anchor="w", text_color=COLOR_TEXT_HEADING,
             font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
-        ).pack(fill="x", padx=12, pady=(8, 5))
+        ).pack(fill="x", padx=CARD_PADDING, pady=(10, 7))
         self._lines.extend(("", title))
         return card
 
     def _row(self, card, label, value, color=COLOR_TEXT_PRIMARY):
         row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill="x", padx=12, pady=(0, 6))
+        row.pack(fill="x", padx=CARD_PADDING, pady=(0, 8))
         ctk.CTkLabel(
             row, text=label, width=108, height=18, anchor="nw", text_color=COLOR_TEXT_MUTED,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12),
@@ -209,6 +208,11 @@ class DiagnosticDialog(DialogSurface):
 
     def _show_antigravity(self, result):
         health = result["installation"]
+        listener = result.get("listener")
+        if listener:
+            route = self._section("Antigravity 代理入口")
+            self._row(route, "本地监听", f"{listener['host']}:{listener['port']} · {listener['message']}",
+                      COLOR_SUCCESS_TEXT if listener["reachable"] else COLOR_ERROR_TEXT)
         status = health["status"]
         if status == "ready":
             self._set_summary("安装检查通过。", COLOR_SUCCESS_TEXT)
@@ -256,7 +260,7 @@ class DiagnosticDialog(DialogSurface):
 
     def _copy_report(self):
         self.clipboard_clear()
-        self.clipboard_append("\n".join([self.title(), *self._lines]))
+        self.clipboard_append("\n".join([self.report_title, *self._lines]))
         self.copy_btn.configure(text="已复制")
 
     def _open_download(self):

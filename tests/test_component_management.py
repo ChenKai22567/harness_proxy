@@ -87,6 +87,7 @@ class ProxyEnvironmentTests(unittest.TestCase):
             clear=False,
         ):
             engine = make_engine(root)
+            engine.config_mgr.config["proxy"]["mode"] = "external"
             env, proxy_url, env_bypass, chromium_bypass = engine._build_proxy_environment()
 
             self.assertEqual(proxy_url, "http://127.0.0.1:7890")

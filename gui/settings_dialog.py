@@ -6,7 +6,7 @@ from typing import Callable, Optional
 
 from core.config_manager import ConfigManager
 from core.proxy_prober import probe_tcp_port, scan_available_proxies
-from gui.dialog_base import DialogSurface, ask_confirmation, show_message
+from gui.dialog_base import DialogSurface, ask_confirmation, page_header, show_message
 from gui.theme import *  # noqa: F401,F403 - shared design tokens
 from gui.widgets import ActionButton, CrispCheckBox, PolishedComboBox
 
@@ -30,7 +30,7 @@ class SettingsDialog(DialogSurface):
         self.on_close_callback = on_close_callback
         self._close_notified = False
 
-        self.title("偏好设置 - Harness 代理启动")
+        self.iconname("偏好设置")
         self.geometry("600x632")
         self.minsize(524, 420)
         self._build_ui()
@@ -84,17 +84,14 @@ class SettingsDialog(DialogSurface):
                     pass
 
     def _build_ui(self):
-        ctk.CTkLabel(
-            self, text="偏好设置", anchor="w", text_color=COLOR_TEXT_HEADING,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=21, weight="bold"),
-        ).pack(fill="x", padx=WINDOW_PADDING, pady=(16, SECTION_GAP))
+        page_header(self, "偏好设置", "settings")
         content = ctk.CTkScrollableFrame(
             self, fg_color=COLOR_BG, scrollbar_button_color=COLOR_SCROLLBAR,
             scrollbar_button_hover_color=COLOR_SCROLLBAR_HOVER,
         )
-        content.pack(fill="both", expand=True, padx=(WINDOW_PADDING, 12))
+        content.pack(fill="both", expand=True, padx=(WINDOW_PADDING, 12), pady=(12, 0))
 
-        proxy = self._form_section(content, "代理网络")
+        proxy = self._form_section(content, "外部代理端口与通用绕过设置")
         preset = self._form_row(proxy, "预设")
         self.preset_combo = PolishedComboBox(
             preset, values=[item["name"] for item in self.config_mgr.config.get("presets", [])],
@@ -125,7 +122,7 @@ class SettingsDialog(DialogSurface):
             proxy, text="", anchor="w", justify="left", wraplength=415, height=18,
             text_color=COLOR_TEXT_MUTED, font=ctk.CTkFont(family=FONT_FAMILY, size=12),
         )
-        self.test_status_label.pack(fill="x", padx=12, pady=(0, 8))
+        self.test_status_label.pack(fill="x", padx=CARD_PADDING, pady=(0, 10))
 
         antigravity = self._form_section(content, "Antigravity")
         self.anti_auto_var = ctk.BooleanVar(value=True)
@@ -135,7 +132,7 @@ class SettingsDialog(DialogSurface):
         self.anti_shim_var = ctk.BooleanVar(value=True)
         self._form_check(
             antigravity, "启用浏览器代理扩展（Node.js / npx）", self.anti_shim_var,
-        ).pack(anchor="w", padx=12, pady=(0, 8))
+        ).pack(anchor="w", padx=CARD_PADDING, pady=(0, 10))
 
         codex = self._form_section(content, "Codex (ChatGPT)")
         self.codex_auto_var = ctk.BooleanVar(value=True)
@@ -152,7 +149,7 @@ class SettingsDialog(DialogSurface):
             ("启动应用前检查代理端口", self.check_clash_var),
             ("启动本工具时隐藏到托盘", self.start_minimized_var),
         ):
-            self._form_check(general, text, variable).pack(anchor="w", padx=12, pady=(0, 6))
+            self._form_check(general, text, variable).pack(anchor="w", padx=CARD_PADDING, pady=(0, 8))
 
         footer = ctk.CTkFrame(self, fg_color="transparent")
         footer.pack(fill="x", padx=WINDOW_PADDING, pady=(8, 16))
@@ -167,16 +164,17 @@ class SettingsDialog(DialogSurface):
             parent, fg_color=COLOR_CARD_BG, corner_radius=CARD_RADIUS,
             border_width=1, border_color=COLOR_CARD_BORDER,
         )
-        section.pack(fill="x", pady=(0, 8))
+        section.pack(fill="x", pady=(0, SECTION_GAP))
         ctk.CTkLabel(
             section, text=title, text_color=COLOR_TEXT_HEADING,
             font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
-        ).pack(anchor="w", padx=12, pady=(8, 4))
+        ).pack(anchor="w", padx=CARD_PADDING, pady=(11, 5))
+        ctk.CTkFrame(section, height=1, corner_radius=0, fg_color=COLOR_CARD_BORDER).pack(fill="x", padx=CARD_PADDING, pady=(0, 10))
         return section
 
     def _form_row(self, section, title):
         row = ctk.CTkFrame(section, fg_color="transparent")
-        row.pack(fill="x", padx=12, pady=(0, 8))
+        row.pack(fill="x", padx=CARD_PADDING, pady=(0, 10))
         ctk.CTkLabel(
             row, text=title, width=66, anchor="w", text_color=COLOR_TEXT_MUTED,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12),
@@ -203,7 +201,7 @@ class SettingsDialog(DialogSurface):
         )
 
     def _path_fields(self, section, auto, toggle, browse):
-        self._form_check(section, "自动查找安装", auto, toggle).pack(anchor="w", padx=12, pady=(0, 6))
+        self._form_check(section, "自动查找安装", auto, toggle).pack(anchor="w", padx=CARD_PADDING, pady=(0, 8))
         row = self._form_row(section, "安装路径")
         entry = self._form_entry(row)
         entry.pack(side="left", fill="x", expand=True)

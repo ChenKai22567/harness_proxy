@@ -6,7 +6,7 @@ import customtkinter as ctk
 
 from core.config_manager import ConfigManager
 from core.launcher_engine import LauncherEngine
-from gui.dialog_base import DialogSurface, ask_confirmation, replace_content
+from gui.dialog_base import DialogSurface, ask_confirmation, page_header, replace_content
 from gui.theme import *  # noqa: F401,F403 - shared design tokens
 from gui.widgets import ActionButton, CrispCheckBox, PolishedComboBox
 
@@ -54,7 +54,7 @@ class ComponentDialog(DialogSurface):
         self._component_view = None
         self._view_generation = 0
 
-        self.title("组件与子进程 - Harness 代理启动")
+        self.iconname("组件与子进程")
         self.geometry("724x624")
         self.minsize(680, 560)
         self._build_ui()
@@ -77,12 +77,7 @@ class ComponentDialog(DialogSurface):
             dispatch(lambda: callback() if self.winfo_exists() else None)
 
     def _build_ui(self):
-        title_row = ctk.CTkFrame(self, fg_color="transparent")
-        title_row.pack(fill="x", padx=WINDOW_PADDING, pady=(16, SECTION_GAP))
-        ctk.CTkLabel(
-            title_row, text="组件与子进程", text_color=COLOR_HEADING,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=21, weight="bold"),
-        ).pack(side="left")
+        title_row = page_header(self, "组件与子进程", "layers")
 
         self.app_selector = PolishedComboBox(
             title_row, values=list(APP_LABELS.values()), command=self._on_app_selected, width=182,
@@ -94,9 +89,9 @@ class ComponentDialog(DialogSurface):
             self, corner_radius=CARD_RADIUS, fg_color=COLOR_CARD_BG,
             border_width=1, border_color=COLOR_BORDER,
         )
-        summary.pack(fill="x", padx=WINDOW_PADDING, pady=(0, 8))
+        summary.pack(fill="x", padx=WINDOW_PADDING, pady=(12, 8))
         summary_row = ctk.CTkFrame(summary, fg_color="transparent")
-        summary_row.pack(fill="x", padx=12, pady=(7, 3))
+        summary_row.pack(fill="x", padx=CARD_PADDING, pady=(10, 4))
         self.summary_title = ctk.CTkLabel(
             summary_row, text="正在读取进程…", anchor="w", text_color=COLOR_SECTION,
             font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"),
@@ -113,7 +108,7 @@ class ComponentDialog(DialogSurface):
             anchor="w", justify="left", text_color=COLOR_MUTED,
             font=ctk.CTkFont(family=FONT_FAMILY, size=11),
         )
-        self.summary_detail.pack(fill="x", padx=12, pady=(0, 7))
+        self.summary_detail.pack(fill="x", padx=CARD_PADDING, pady=(0, 10))
 
         policy = ctk.CTkFrame(
             self, corner_radius=CARD_RADIUS, fg_color=COLOR_CARD_BG,
@@ -123,9 +118,9 @@ class ComponentDialog(DialogSurface):
         ctk.CTkLabel(
             policy, text="启动策略", anchor="w", text_color=COLOR_SECTION,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
-        ).pack(fill="x", padx=12, pady=(7, 3))
+        ).pack(fill="x", padx=CARD_PADDING, pady=(10, 4))
         policy_row = ctk.CTkFrame(policy, fg_color="transparent")
-        policy_row.pack(fill="x", padx=12, pady=(2, 7))
+        policy_row.pack(fill="x", padx=CARD_PADDING, pady=(2, 10))
         self.batch_var = ctk.BooleanVar(value=True)
         self.batch_switch, _, _ = self._make_switch(
             policy_row, "纳入一键启动", self.batch_var,
@@ -200,7 +195,7 @@ class ComponentDialog(DialogSurface):
             frame, text=description, anchor="w", text_color=COLOR_MUTED,
             font=ctk.CTkFont(family=FONT_FAMILY, size=10),
         )
-        label.pack(fill="x", padx=10, pady=(0, 6))
+        label.pack(fill="x", padx=32, pady=(0, 8))
         return frame, switch, label
 
     def _on_app_selected(self, label: str):

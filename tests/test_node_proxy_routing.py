@@ -69,6 +69,7 @@ class NodeProxyRoutingTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory:
                 config = ConfigManager(os.path.join(directory, "config.json"))
                 config.config["proxy"]["port"] = port
+                config.config["proxy"]["mode"] = "external"
                 config.config["proxy"]["bypass"] = ""
                 engine = LauncherEngine(config, allow_process_control=False,
                                         log_file=os.path.join(directory, "launcher.log"))

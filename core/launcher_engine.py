@@ -30,6 +30,8 @@ from core.process_detector import (
 )
 from core.process_classifier import collect_component_snapshot
 from core.supervisor import SessionSupervisor
+from core.embedded_proxy import EmbeddedProxy, HOST
+from core.proxy_profiles import ProxyError
 from core.package_launcher import find_package_identity, launch_packaged
 from core.codex_proxy import prepare_codex_proxy_settings
 
@@ -72,6 +74,7 @@ class LauncherEngine:
         log_file: Optional[str] = None,
     ):
         self.config_mgr = config_mgr
+        self.embedded = EmbeddedProxy()
         self.log_callback = log_callback
         self.app_root = get_app_root_dir()
         self.assets_dir = get_resource_path("assets")
@@ -145,6 +148,7 @@ class LauncherEngine:
     def _build_proxy_environment(
         self,
         *,
+        app_id: str = "codex",
         include_runtime_extensions: bool = False,
     ) -> Tuple[Dict[str, str], str, str, str]:
         """Build an isolated proxy environment for a launched application.
@@ -154,7 +158,7 @@ class LauncherEngine:
         apply that environment to its default HTTP(S) agents and fetch.
         Antigravity can also opt into the legacy runtime extensions.
         """
-        proxy_url = self.config_mgr.get_proxy_url()
+        proxy_url = self.proxy_url(app_id)
         env_bypass = self.config_mgr.get_proxy_bypass_for_env()
         chrom_bypass = self.config_mgr.get_proxy_bypass_for_chromium()
 
@@ -225,11 +229,35 @@ class LauncherEngine:
         except OSError:
             pass
 
-    def preflight_proxy(self) -> Dict[str, Any]:
+    @property
+    def builtin(self):
+        return self.config_mgr.config["proxy"].get("mode") == "builtin"
+
+    def endpoint(self, app_id):
+        if self.builtin:
+            return HOST, self.embedded.ports[app_id]
         cfg = self.config_mgr.config["proxy"]
-        host = cfg.get("host", "127.0.0.1")
-        port = cfg.get("port", 7890)
-        timeout = cfg.get("timeout_ms", DEFAULT_PROXY_TIMEOUT_MS)
+        return cfg["host"], cfg["port"]
+
+    def proxy_url(self, app_id):
+        host, port = self.endpoint(app_id)
+        return f"http://{host}:{port}"
+
+    def uses_embedded(self, app_id):
+        session = self.supervisor.session(app_id)
+        return bool(session and session.get("proxy_url") == f"http://{HOST}:{self.embedded.ports[app_id]}")
+
+    def preflight_proxy(self, app_id="codex", start=True) -> Dict[str, Any]:
+        host, port = self.endpoint(app_id)
+        timeout = self.config_mgr.config["proxy"].get("timeout_ms", DEFAULT_PROXY_TIMEOUT_MS)
+        if self.builtin:
+            try:
+                if start and self.allow_process_control:
+                    self.embedded.ensure()
+                if not self.embedded.running:
+                    raise ProxyError("内核待启动" if self.embedded.view()["configured"] else "请在代理配置中导入节点")
+            except ProxyError as error:
+                return {"reachable": False, "host": host, "port": port, "latency_ms": 0, "message": str(error)}
 
         reachable, latency, msg = probe_tcp_port(host, port, timeout_ms=timeout)
         return {
@@ -293,6 +321,7 @@ class LauncherEngine:
         process = self.preflight_antigravity()
         return {
             "process": process,
+            "listener": self.preflight_proxy("antigravity"),
             "installation": self._inspect_antigravity_installation(process.get("exe_path")),
         }
 
@@ -318,11 +347,11 @@ class LauncherEngine:
         if not self.allow_process_control:
             return False, "当前运行环境禁止真实进程控制"
         self.log("准备启动 Antigravity...", "INFO")
-        proxy_check = self.preflight_proxy()
+        proxy_check = self.preflight_proxy("antigravity")
         check_clash = self.config_mgr.config["launcher"].get("check_clash_before_launch", True)
 
-        if check_clash and not proxy_check["reachable"]:
-            msg = f"Clash 代理未启动或端口 {proxy_check['host']}:{proxy_check['port']} 未监听 ({proxy_check['message']})"
+        if (self.builtin or check_clash) and not proxy_check["reachable"]:
+            msg = f"代理未就绪：{proxy_check['message']}"
             self.log(msg, "ERROR")
             return False, msg
 
@@ -354,6 +383,7 @@ class LauncherEngine:
                 return False, msg
 
         env, proxy_url, _env_bypass, chrom_bypass = self._build_proxy_environment(
+            app_id="antigravity",
             include_runtime_extensions=True,
         )
         env["ANTIGRAVITY_PROXY_URL"] = proxy_url
@@ -466,7 +496,7 @@ class LauncherEngine:
             if old_path and self.cached_codex_path and old_path != self.cached_codex_path:
                 self.log("检测到 Codex 已更新，已自动切换到新版本路径。", "INFO")
 
-        port = self.config_mgr.config["proxy"].get("port", 7890)
+        _, port = self.endpoint("codex")
         proc_info = get_codex_process_info(
             proc_map,
             proxy_port=port,
@@ -503,8 +533,8 @@ class LauncherEngine:
         proxy_check = self.preflight_proxy()
         check_clash = self.config_mgr.config["launcher"].get("check_clash_before_launch", True)
 
-        if check_clash and not proxy_check["reachable"]:
-            msg = f"Clash 代理未启动或端口 {proxy_check['host']}:{proxy_check['port']} 未监听"
+        if (self.builtin or check_clash) and not proxy_check["reachable"]:
+            msg = f"代理未就绪：{proxy_check['message']}"
             self.log(msg, "ERROR")
             return False, msg
 
@@ -698,7 +728,14 @@ class LauncherEngine:
         return snapshot
 
     def adopt_session(self, app_id: str, root_pid: int) -> Tuple[bool, str]:
-        result = self.supervisor.adopt(app_id, root_pid, self.config_mgr.get_proxy_url())
+        # Adoption cannot change an already running process's proxy.
+        import psutil
+        try:
+            flags = psutil.Process(root_pid).cmdline()
+        except psutil.Error:
+            flags = []
+        actual = next((s.partition("=")[2] for s in flags if s.startswith("--proxy-server=")), "")
+        result = self.supervisor.adopt(app_id, root_pid, actual if actual == self.proxy_url(app_id) else "")
         self.log(result[1], "INFO" if result[0] else "WARN")
         return result
 

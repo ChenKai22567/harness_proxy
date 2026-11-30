@@ -6,13 +6,14 @@ import customtkinter as ctk
 from PIL import Image
 
 from core.config_manager import (
-    DEFAULT_PROXY_TIMEOUT_MS,
     ConfigManager,
     get_app_root_dir,
     get_resource_path,
 )
 from core.launcher_engine import LauncherEngine
-from core.proxy_prober import probe_tcp_port
+from gui.proxy_dialog import NodePicker, ProfileDialog
+from gui.icons import application_icon
+from gui.shell_icons import WindowIcons
 from core.process_detector import get_process_snapshot_entries, process_map_from_entries
 from core.single_instance import start_wakeup_server
 from gui.dialog_base import ask_confirmation, show_message
@@ -36,23 +37,25 @@ ctk.set_default_color_theme("blue")
 ctk.DrawEngine.preferred_drawing_method = "polygon_shapes"
 
 MAX_VISIBLE_LOG_LINES = 600
-MIN_WINDOW_WIDTH = 604
-MIN_WINDOW_HEIGHT = 388
+MIN_WINDOW_WIDTH = 620
+MIN_WINDOW_HEIGHT = 398
 APP_NAMES = {"antigravity": "Antigravity", "codex": "Codex (ChatGPT)"}
 
 
 class ApplicationCard(ctk.CTkFrame):
-    def __init__(self, master, name, *, launch, diagnose, restart, stop, components):
+    def __init__(self, master, name, *, app_id, launch, diagnose, restart, stop, components, choose_node):
         super().__init__(
             master, corner_radius=CARD_RADIUS, fg_color=COLOR_CARD_BG,
             border_width=1, border_color=COLOR_CARD_BORDER,
         )
-        self.grid_columnconfigure(0, weight=1)
+        self.grid_columnconfigure(1, weight=1)
         self._rendered_status = None
+        ctk.CTkLabel(self, text="", image=application_icon(app_id), width=36, height=36).grid(
+            row=0, column=0, rowspan=2, sticky="w", padx=(CARD_PADDING, 12))
         heading = ctk.CTkFrame(self, fg_color="transparent")
-        heading.grid(row=0, column=0, sticky="w", padx=16, pady=(15, 1))
+        heading.grid(row=0, column=1, sticky="w", pady=(14, 4))
         ctk.CTkLabel(
-            heading, text=name, text_color=COLOR_TEXT_HEADING,
+            heading, text=name, width=164, anchor="w", text_color=COLOR_TEXT_HEADING,
             font=ctk.CTkFont(family=FONT_FAMILY, size=19, weight="bold"),
         ).pack(side="left")
         self.badge = ctk.CTkLabel(
@@ -61,14 +64,17 @@ class ApplicationCard(ctk.CTkFrame):
             font=ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold"),
         )
         self.badge.pack(side="left", padx=(10, 0))
+        details = ctk.CTkFrame(self, fg_color="transparent")
+        details.grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=(0, 14))
+        self.node_button = ActionButton(details, text="跟随共用", kind="accent", width=86, height=24, command=choose_node)
         self.summary = ctk.CTkLabel(
-            self, text="正在读取运行状态…", anchor="w", height=22,
+            details, text="正在读取运行状态…", anchor="w", height=22,
             text_color=COLOR_TEXT_MUTED, font=ctk.CTkFont(family=FONT_FAMILY, size=12),
         )
-        self.summary.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 15))
+        self.summary.pack(side="left", fill="x", expand=True)
 
         actions = ctk.CTkFrame(self, fg_color="transparent")
-        actions.grid(row=0, column=1, rowspan=2, sticky="e", padx=(0, 16), pady=12)
+        actions.grid(row=0, column=2, rowspan=2, sticky="e", padx=(0, CARD_PADDING), pady=12)
         self.launch_btn = ActionButton(actions, text="启动", kind="primary", width=76, command=launch)
         self.launch_btn.pack(side="left")
         self.check_btn = ActionButton(actions, text="预检", width=64, command=diagnose)
@@ -93,7 +99,8 @@ class ApplicationCard(ctk.CTkFrame):
         managed = bool(info.get("managed"))
         proxied = bool(info.get("has_proxy"))
         residual = len(info.get("residual_pids", []))
-        status = (running, found, managed, proxied, residual, busy)
+        restart_route = info.get("restart_route")
+        status = (running, found, managed, proxied, residual, busy, restart_route)
         if status == self._rendered_status:
             return
         self._rendered_status = status
@@ -103,6 +110,8 @@ class ApplicationCard(ctk.CTkFrame):
             session = "受管会话" if managed else "外部会话"
             route = "代理已配置" if proxied else "代理配置待检查"
             summary = f"{session} · {route}"
+            if restart_route:
+                summary = "重启以接入当前代理"
         elif residual:
             badge = ("已退出", COLOR_WARN_BG, COLOR_WARN_TEXT)
             summary = f"{residual} 个残留进程 · 可在组件管理中清理"
@@ -138,7 +147,7 @@ class ApplicationCard(ctk.CTkFrame):
             if len(message) > 72:
                 message = message[:71] + "…"
         self.feedback.configure(text=message)
-        self.feedback.grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 12))
+        self.feedback.grid(row=2, column=0, columnspan=3, sticky="ew", padx=CARD_PADDING, pady=(0, 12))
 
 
 class MainWindow(OpaqueWindow, ctk.CTk):
@@ -154,6 +163,11 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         self._stop_event = threading.Event()
         self._refresh_lock = threading.Lock()
         self._actions_in_flight = set()
+        self._proxy_tasks = 0
+        self._exit_pending = False
+        self._exit_timer = None
+        self._profile_dialog = None
+        self._picker = None
         self._manual_refresh_in_flight = False
         self._executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="harness-worker")
         self._monitor_started = False
@@ -167,8 +181,10 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         self.icon_png = get_resource_path("assets", "icon.png")
 
         # Window configuration
-        self.title("Harness 代理启动")
-        self.geometry("640x394")
+        self.title("")
+        self.iconname("Harness 代理启动")
+        self._window_icons = WindowIcons(self.icon_ico)
+        self.geometry("660x404")
         self.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
         self.configure(fg_color=COLOR_BG)
 
@@ -220,6 +236,7 @@ class MainWindow(OpaqueWindow, ctk.CTk):
             if event.widget == self:
                 self._apply_native_surface_guards()
         self.bind("<Map>", _on_window_map, add="+")
+        self.bind("<Configure>", self._refresh_shell_icons, add="+")
 
         # Initial ready log
         self.engine.log("Harness代理启动 已就绪", "INFO")
@@ -299,10 +316,14 @@ class MainWindow(OpaqueWindow, ctk.CTk):
 
     def _build_ui(self):
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(3, weight=1)
+        # Only the area below the action bar can grow when the drawer opens.
+        self.grid_rowconfigure(4, weight=1)
 
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=WINDOW_PADDING, pady=(16, 14))
+        band = ctk.CTkFrame(self, fg_color=COLOR_BG, corner_radius=0)
+        band.grid(row=0, column=0, sticky="ew", pady=(0, SECTION_GAP))
+        header = ctk.CTkFrame(band, fg_color="transparent")
+        header.pack(fill="x", padx=WINDOW_PADDING, pady=(6, 12))
+        ctk.CTkFrame(band, height=1, corner_radius=0, fg_color=COLOR_CARD_BORDER).pack(fill="x", padx=WINDOW_PADDING)
         try:
             with Image.open(self.icon_png) as icon:
                 self._brand_icon = ctk.CTkImage(light_image=icon.convert("RGBA"), size=(42, 42))
@@ -315,6 +336,7 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         ).pack(side="left")
         tools = ctk.CTkFrame(header, fg_color="transparent")
         tools.pack(side="right")
+        ActionButton(tools, text="代理配置", width=76, kind="accent", command=self._open_proxy_config).pack(side="left", padx=(0, 8))
         self.refresh_btn = ActionButton(tools, text="刷新状态", width=80, command=self._manual_refresh)
         self.refresh_btn.pack(side="left")
         self.settings_btn = ActionButton(tools, text="偏好设置", width=80, command=self._open_settings)
@@ -326,10 +348,11 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         )
         proxy.grid(row=1, column=0, sticky="ew", padx=WINDOW_PADDING, pady=(0, SECTION_GAP))
         proxy.grid_columnconfigure(3, weight=1)
-        ctk.CTkLabel(
+        self.proxy_title = ctk.CTkLabel(
             proxy, text="代理端口", text_color=COLOR_TEXT_PRIMARY,
             font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"),
-        ).grid(row=0, column=0, padx=(14, 8), pady=12)
+        )
+        self.proxy_title.grid(row=0, column=0, padx=(CARD_PADDING, 8), pady=14)
         self.proxy_addr_badge = ctk.CTkLabel(
             proxy, text="—", anchor="w", text_color=COLOR_TEXT_SECTION,
             font=ctk.CTkFont(family="Consolas", size=11),
@@ -341,16 +364,17 @@ class MainWindow(OpaqueWindow, ctk.CTk):
             font=ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold"),
         )
         self.proxy_status_badge.grid(row=0, column=2, padx=(8, 0))
-        ctk.CTkLabel(
+        self.preset_label = ctk.CTkLabel(
             proxy, text="预设", text_color=COLOR_TEXT_MUTED,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12),
-        ).grid(row=0, column=4, padx=(10, 6))
+        )
+        self.preset_label.grid(row=0, column=4, padx=(10, 6))
         self.preset_combo = PolishedComboBox(
             proxy, values=[item["name"] for item in self.config_mgr.config.get("presets", [])],
             command=self._on_preset_quick_switch, width=180,
         )
-        self.preset_combo.grid(row=0, column=5, padx=(0, 14), pady=12)
-        self._update_preset_display()
+        self.shared_button = ActionButton(proxy, text="选择共用节点", width=170, kind="accent",
+                                          command=lambda: self._choose_node("shared"))
 
         app_list = ctk.CTkFrame(self, fg_color="transparent")
         app_list.grid(row=2, column=0, sticky="ew", padx=WINDOW_PADDING)
@@ -358,18 +382,20 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         for app_id, name in APP_NAMES.items():
             launch = getattr(self.engine, f"launch_{app_id}")
             card = ApplicationCard(
-                app_list, name,
+                app_list, name, app_id=app_id,
                 launch=lambda target=app_id, action=launch: self._async_action(action, target),
                 diagnose=lambda target=app_id: self._open_diagnostics(target),
                 restart=lambda target=app_id: self._request_app_control(target, "restart"),
                 stop=lambda target=app_id: self._request_app_control(target, "stop"),
                 components=lambda target=app_id: self._open_components(target),
+                choose_node=lambda target=app_id: self._choose_node(target),
             )
             card.pack(fill="x", pady=(0, SECTION_GAP))
             self.app_cards[app_id] = card
+        self._update_preset_display()
 
         actions = ctk.CTkFrame(self, fg_color="transparent")
-        actions.grid(row=3, column=0, sticky="sew", padx=WINDOW_PADDING, pady=(2, 16))
+        actions.grid(row=3, column=0, sticky="new", padx=WINDOW_PADDING, pady=(4, 16))
         self.launch_all_btn = ActionButton(
             actions, text="全部启动", width=92, kind="primary",
             command=lambda: self._async_action(self.engine.launch_all),
@@ -392,7 +418,7 @@ class MainWindow(OpaqueWindow, ctk.CTk):
             border_width=1, border_color=COLOR_CARD_BORDER,
         )
         head = ctk.CTkFrame(self.log_container, fg_color="transparent")
-        head.pack(fill="x", padx=12, pady=(8, 6))
+        head.pack(fill="x", padx=CARD_PADDING, pady=(10, 8))
         ctk.CTkLabel(
             head, text="运行日志", text_color=COLOR_TEXT_SECTION,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
@@ -405,12 +431,48 @@ class MainWindow(OpaqueWindow, ctk.CTk):
             scrollbar_button_color=COLOR_SCROLLBAR,
             scrollbar_button_hover_color=COLOR_SCROLLBAR_HOVER,
         )
-        self.log_textbox.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self.log_textbox.pack(fill="both", expand=True, padx=CARD_PADDING, pady=(0, CARD_PADDING))
         self.log_textbox.configure(state="disabled")
 
     def _update_preset_display(self):
+        builtin = self.engine.builtin
+        view = self.engine.embedded.view()
+        self.proxy_title.configure(text="内置代理" if builtin else "外部代理")
+        self.preset_label.configure(text="共用节点" if builtin else "预设")
+        if builtin:
+            self.preset_combo.grid_forget()
+            self.shared_button.grid(row=0, column=5, padx=(0, CARD_PADDING), pady=14)
+            name = view["choices"].get("shared") or "导入节点…"
+            self.shared_button.configure(text=name if len(name) <= 17 else name[:16] + "…")
+        else:
+            self.shared_button.grid_forget()
+            self.preset_combo.grid(row=0, column=5, padx=(0, CARD_PADDING), pady=14)
+        for key, card in self.app_cards.items():
+            if builtin:
+                name = view["choices"].get(key) or "跟随共用"
+                card.node_button.configure(text=name if len(name) <= 10 else name[:9] + "…")
+                if not card.node_button.winfo_manager():
+                    card.node_button.pack(side="left", before=card.summary, padx=(0, 7))
+            else:
+                card.node_button.pack_forget()
         preset = self.config_mgr.config["proxy"].get("preset", "")
         self.preset_combo.set(preset if preset in self.preset_combo.cget("values") else "自定义")
+
+    def _open_proxy_config(self):
+        if self._profile_dialog is not None and self._profile_dialog.winfo_exists():
+            self._profile_dialog.present()
+        else:
+            self._profile_dialog = ProfileDialog(self)
+
+    def _choose_node(self, key):
+        if not self.engine.embedded.view()["nodes"]:
+            self._open_proxy_config()
+        elif self._picker is not None and self._picker.winfo_exists() and self._picker.busy:
+            self._picker.present()
+        else:
+            if self._picker is not None and self._picker.winfo_exists():
+                self._picker.destroy()
+            self._picker = NodePicker(self, key)
 
     def _collect_status(self, refresh_paths: bool = False):
         """Collect one coherent status snapshot outside the Tk main thread."""
@@ -420,17 +482,20 @@ class MainWindow(OpaqueWindow, ctk.CTk):
 
             # snapshot() isolates the worker from in-place edits the UI thread
             # performs while saving (preset switch, settings dialog).
-            p_cfg = self.config_mgr.snapshot().get("proxy", {})
-            host = p_cfg.get("host", "127.0.0.1")
-            port = p_cfg.get("port", 7890)
-            timeout = p_cfg.get("timeout_ms", DEFAULT_PROXY_TIMEOUT_MS)
-            proxy_ok, latency, msg = probe_tcp_port(host, port, timeout)
+            route = self.engine.preflight_proxy(start=False)
 
             process_entries = get_process_snapshot_entries()
             proc_map = process_map_from_entries(process_entries)
             anti_info = self.engine.preflight_antigravity(proc_map, process_entries)
             codex_info = self.engine.preflight_codex(proc_map, process_entries)
-            return host, port, proxy_ok, latency, msg, anti_info, codex_info
+            for key, info in (("codex", codex_info), ("antigravity", anti_info)):
+                if info.get("running"):
+                    session = self.engine.supervisor.session(key)
+                    if session:
+                        info["restart_route"] = session.get("proxy_url") != self.engine.proxy_url(key)
+                    elif self.engine.builtin:
+                        info["restart_route"] = True
+            return route["host"], route["port"], route["reachable"], route["latency_ms"], route["message"], anti_info, codex_info
 
     def _start_background_monitor(self):
         def _monitor_loop():
@@ -462,7 +527,7 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         proxy_signature = (host, port, proxy_ok, latency if proxy_ok else msg)
         if proxy_signature != self._last_proxy_status:
             self._last_proxy_status = proxy_signature
-            address = f"{host}:{port}"
+            address = "本机双入口" if self.engine.builtin else f"{host}:{port}"
             self.proxy_addr_badge.configure(text=address if len(address) <= 21 else address[:20] + "…")
             if proxy_ok:
                 self.proxy_status_badge.configure(
@@ -471,7 +536,8 @@ class MainWindow(OpaqueWindow, ctk.CTk):
                 )
             else:
                 self.proxy_status_badge.configure(
-                    text="未连接", text_color=COLOR_ERROR_TEXT, fg_color=COLOR_ERROR_BG,
+                    text=("待启动" if msg == "内核待启动" else "待导入" if "导入" in msg else "未连接"),
+                    text_color=COLOR_ERROR_TEXT, fg_color=COLOR_ERROR_BG,
                 )
         self._refresh_app_cards()
 
@@ -729,25 +795,25 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         self._diagnostic_dialogs[app_id] = DiagnosticDialog(self, app_id, APP_NAMES[app_id], check)
 
     def _toggle_log_drawer(self):
-        width = round(self._reverse_window_scaling(self.winfo_width()))
-        height = round(self._reverse_window_scaling(self.winfo_height()))
+        # Tk reports actual client pixels. Preserve the exact width on a
+        # fractional-DPI monitor, including widths set by a manual resize.
+        width, height = self.winfo_width(), self.winfo_height()
         if self.log_drawer_visible:
             self.log_container.grid_forget()
-            self.grid_rowconfigure(3, weight=1)
-            self.grid_rowconfigure(4, weight=0)
             self.toggle_log_btn.configure(text="运行日志")
-            if self._compact_log_height and abs(height - self._expanded_log_height) <= 1:
-                self.geometry(f"{width}x{self._compact_log_height}")
+            if self.state() == "normal" and self._compact_log_height and abs(height - self._expanded_log_height) <= 1:
+                self.tk.call("wm", "geometry", self._w, f"{width}x{self._compact_log_height}")
         else:
-            self.grid_rowconfigure(3, weight=0)
-            self.grid_rowconfigure(4, weight=1)
             self.log_container.grid(row=4, column=0, sticky="nsew", padx=WINDOW_PADDING, pady=(0, 16))
             self.toggle_log_btn.configure(text="收起日志")
-            screen_height = self._reverse_window_scaling(self.winfo_screenheight() - 90)
-            self._expanded_log_height = min(576, int(screen_height))
-            self._compact_log_height = height if height < self._expanded_log_height else None
+            screen_height = self.winfo_screenheight() - self._apply_window_scaling(60)
+            bar = self.toggle_log_btn.master
+            bar_bottom = bar.winfo_rooty() - self.winfo_rooty() + bar.winfo_height()
+            needed = bar_bottom + self.log_container.winfo_reqheight() + self._apply_window_scaling(32)
+            self._expanded_log_height = min(screen_height, max(height, needed))
+            self._compact_log_height = height if self.state() == "normal" and height < self._expanded_log_height else None
             if self._compact_log_height:
-                self.geometry(f"{width}x{self._expanded_log_height}")
+                self.tk.call("wm", "geometry", self._w, f"{width}x{self._expanded_log_height}")
         self.log_drawer_visible = not self.log_drawer_visible
 
     def _clear_logs(self):
@@ -775,6 +841,10 @@ class MainWindow(OpaqueWindow, ctk.CTk):
                 pass
         self._dispatch_ui(_append)
 
+    def _refresh_shell_icons(self, event):
+        if event.widget is self and self.winfo_ismapped():
+            self._window_icons.apply(self.winfo_id())
+
     def _apply_native_surface_guards(self):
         """Prevent DWM and Windows GDI from ever displaying a black box during restore.
 
@@ -789,6 +859,7 @@ class MainWindow(OpaqueWindow, ctk.CTk):
             if not getattr(self, "_native_bg_brush", None):
                 self._native_bg_brush = create_solid_background_brush(COLOR_BG)
             apply_native_surface_guards(child_hwnd, self._native_bg_brush)
+            self._window_icons.apply(child_hwnd)
         except Exception:
             pass
 
@@ -822,6 +893,10 @@ class MainWindow(OpaqueWindow, ctk.CTk):
             return
         if self._restore_pending:
             return
+        self._exit_pending = False
+        if self._exit_timer is not None:
+            self.after_cancel(self._exit_timer)
+            self._exit_timer = None
         try:
             if self.is_window_visible and self.state() == "normal":
                 self.lift()
@@ -863,6 +938,17 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         if threading.get_ident() != self._ui_thread_id:
             self._dispatch_ui(self._force_exit_app)
             return
+        if self._exit_timer is not None:
+            self.after_cancel(self._exit_timer)
+        self._exit_timer = None
+        if self._proxy_tasks or self._actions_in_flight or (
+            self.engine.embedded.running and any(self.engine.uses_embedded(key) for key in APP_NAMES)
+        ):
+            self._exit_pending = True
+            self.is_window_visible = False
+            self.withdraw()
+            self._exit_timer = self.after(1500, self._finish_deferred_exit)
+            return
         self.is_running = False
         self.is_window_visible = False
         self._stop_event.set()
@@ -881,3 +967,10 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         for callback in self.tk.splitlist(self.tk.call("after", "info")):
             self.tk.call("after", "cancel", callback)
         self.destroy()
+        self._window_icons.close()
+        self.engine.embedded.shutdown()
+
+    def _finish_deferred_exit(self):
+        self._exit_timer = None
+        if self._exit_pending:
+            self._force_exit_app()

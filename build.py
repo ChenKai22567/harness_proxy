@@ -2,6 +2,8 @@ import os
 import shutil
 import tempfile
 import PyInstaller.__main__
+from pathlib import Path
+from bundle_mihomo import prepare
 
 
 APP_NAME = "HarnessProxyLauncher"
@@ -90,17 +92,18 @@ def _publish_release(new_release: str, final_release: str, stop_running_instance
           f"new build into the existing one (stale files may remain): {final_release}")
     shutil.copytree(new_release, final_release, dirs_exist_ok=True)
 
-def build_exe():
+def build_exe(output_dir=None):
     app_root = os.path.dirname(os.path.abspath(__file__))
+    if output_dir and (Path(output_dir) / APP_NAME).exists():
+        raise FileExistsError("独立构建目录已包含发布包，请选择新的目录。")
+    prepare(app_root)
     build_package_helper(app_root)
-    dist_dir = os.path.join(app_root, "dist")
+    dist_dir = os.path.abspath(output_dir or os.path.join(app_root, "dist"))
     build_dir = os.path.join(app_root, "build")
     icon_path = os.path.join(app_root, "assets", "icon.ico")
     main_script = os.path.join(app_root, "main.py")
     final_release = os.path.join(dist_dir, APP_NAME)
-    local_config = os.path.join(app_root, "config.json")
     example_config = os.path.join(app_root, "config.example.json")
-    default_config = local_config if os.path.isfile(local_config) else example_config
 
     print("==================================================")
     print("      Building Harness代理启动 (PyInstaller)       ")
@@ -145,11 +148,17 @@ def build_exe():
         if not os.path.isfile(os.path.join(new_release, f"{APP_NAME}.exe")):
             raise RuntimeError("PyInstaller completed without producing the expected executable")
 
-        _copy_runtime_data(final_release, new_release, default_config)
-        _publish_release(new_release, final_release)
+        _copy_runtime_data(final_release, new_release, example_config)
+        if output_dir:
+            shutil.move(new_release, final_release)
+        else:
+            _publish_release(new_release, final_release)
 
     print("\n[SUCCESS] Build complete! Executable located at:")
     print(os.path.join(final_release, f"{APP_NAME}.exe"))
 
 if __name__ == "__main__":
-    build_exe()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output-dir", help="在新的目录构建干净发布包，保留当前发布包与会话")
+    build_exe(parser.parse_args().output_dir)

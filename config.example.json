@@ -1,5 +1,6 @@
 {
   "proxy": {
+    "mode": "builtin",
     "host": "127.0.0.1",
     "port": 7890,
     "preset": "Clash / Mihomo (7890)",

@@ -12,11 +12,17 @@ minimises/restores the window.  The guards below:
 
 import ctypes
 from ctypes import wintypes
+from gui.theme import COLOR_BG
 
 _GWL_EXSTYLE = -20
 _WS_EX_LAYERED = 0x00080000
+_WS_EX_DLGMODALFRAME = 0x00000001
 _GCLP_HBRBACKGROUND = -10
 _DWMWA_TRANSITIONS_FORCEDISABLED = 3
+_DWMWA_CAPTION_COLOR = 35
+_WTA_NONCLIENT = 1
+_WTNCA_NODRAWCAPTION = 1
+_WTNCA_NODRAWICON = 2
 _SWP_FRAMECHANGED_FLAGS = 0x0027  # NOMOVE | NOSIZE | NOZORDER | FRAMECHANGED
 
 _RDW_INVALIDATE = 0x0001
@@ -81,7 +87,19 @@ def apply_native_surface_guards(child_hwnd: int, background_brush) -> bool:
 
 
 def disable_native_transitions(child_hwnd: int) -> None:
-    parent_hwnd = ctypes.windll.user32.GetParent(child_hwnd) or child_hwnd
+    user32 = ctypes.windll.user32
+    parent_hwnd = user32.GetParent(child_hwnd) or child_hwnd
+    # Suppress the caption icon only. The large shell icon, system menu,
+    # resize border and native caption buttons keep their normal behaviour.
+    exstyle = user32.GetWindowLongW(parent_hwnd, _GWL_EXSTYLE)
+    if not exstyle & _WS_EX_DLGMODALFRAME:
+        user32.SetWindowLongW(parent_hwnd, _GWL_EXSTYLE, exstyle | _WS_EX_DLGMODALFRAME)
+        user32.SetWindowPos(parent_hwnd, 0, 0, 0, 0, 0, _SWP_FRAMECHANGED_FLAGS)
+    flags = _WTNCA_NODRAWCAPTION | _WTNCA_NODRAWICON
+    options = (wintypes.DWORD * 2)(flags, flags)  # WTA_OPTIONS: dwFlags, dwMask
+    ctypes.windll.uxtheme.SetWindowThemeAttribute(parent_hwnd, _WTA_NONCLIENT,
+                                                  ctypes.byref(options), ctypes.sizeof(options))
+    user32.SendMessageW(parent_hwnd, 0x80, 0, 0)  # WM_SETICON, ICON_SMALL
     val = wintypes.BOOL(True)
     ctypes.windll.dwmapi.DwmSetWindowAttribute(
         parent_hwnd,
@@ -89,6 +107,12 @@ def disable_native_transitions(child_hwnd: int) -> None:
         ctypes.byref(val),
         ctypes.sizeof(val),
     )
+    # Windows 11 paints the native caption in the same grey as the content surround.
+    # Earlier DWM versions retain their system caption when the attribute is unavailable.
+    rgb = bytes.fromhex(COLOR_BG[1:])
+    caption = wintypes.DWORD(int.from_bytes(rgb, "little"))
+    ctypes.windll.dwmapi.DwmSetWindowAttribute(parent_hwnd, _DWMWA_CAPTION_COLOR,
+                                               ctypes.byref(caption), ctypes.sizeof(caption))
 
 
 def force_native_repaint(child_hwnd: int) -> None:

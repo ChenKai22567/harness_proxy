@@ -83,6 +83,7 @@ class PackageLauncherTests(unittest.TestCase):
             exe, _ = self.make_package(directory)
             config = ConfigManager(os.path.join(directory, "config.json"))
             config.config["apps"]["codex"]["components"]["gpu_acceleration"] = False
+            config.config["proxy"]["mode"] = "external"
             engine = LauncherEngine(config, session_state_file=os.path.join(directory, "sessions.json"),
                                     log_file=os.path.join(directory, "launcher.log"))
             process = SimpleNamespace(pid=1234, returncode=None, poll=lambda: None)
