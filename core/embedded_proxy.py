@@ -17,7 +17,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 import psutil
 
 from core.config_manager import get_resource_path
-from core.node_delays import NodeDelays
+from core.node_delays import DELAY_URL, NodeDelays
 from core.proxy_profiles import GROUPS, ProxyError, fetch, import_nodes, read_file
 
 HOST = "127.0.0.1"
@@ -83,6 +83,7 @@ class EmbeddedProxy:
         self.directory = Path(directory or Path(os.environ["LOCALAPPDATA"]) / "HarnessProxyLauncher" / "proxy")
         self.executable = Path(executable or get_resource_path("assets", "mihomo", "mihomo.exe"))
         self.ports = dict(PORTS if ports is None else ports)
+        self._dynamic_system_port = not self.ports.get("system")
         self._lock = threading.RLock()
         self._state_path = self.directory / "profile.json"
         self._runtime_path = self.directory / "runtime.json"
@@ -106,6 +107,10 @@ class EmbeddedProxy:
             self._load_error = True
 
     @property
+    def shared_node(self):
+        return self._state.get("choices", {}).get("shared")
+
+    @property
     def running(self):
         child = self.proc
         return child is not None and child.poll() is None
@@ -121,7 +126,8 @@ class EmbeddedProxy:
         names = [node["name"] for node in profile["proxies"]]
         providers = list(profile["proxy-providers"])
         groups = []
-        listeners = []
+        listeners = [{"name": "system", "type": "http", "listen": HOST,
+                      "port": self.ports.get("system", 0), "proxy": GROUPS["shared"]}]
         for key, group in GROUPS.items():
             options = ["REJECT"] if key == "shared" else [GROUPS["shared"]]
             selector = {"name": group, "type": "select", "proxies": options + names}
@@ -204,6 +210,10 @@ class EmbeddedProxy:
         if not self.running:
             self.stop()
             self._secret = secrets.token_urlsafe(32)
+            if self._dynamic_system_port:
+                with socket.socket() as sock:
+                    sock.bind((HOST, 0))
+                    self.ports["system"] = sock.getsockname()[1]
         config = self._config(profile)
         if not self.running:
             self._start(config)
@@ -211,6 +221,19 @@ class EmbeddedProxy:
             # No forced listener replacement. Existing clients keep their stable endpoint.
             self._api("/configs", "PUT", {"payload": json.dumps(config, ensure_ascii=False)}, timeout=12)
         return [name for name in self._api("/proxies/" + GROUPS["shared"])["all"] if name != "REJECT"]
+
+    def system_endpoint(self):
+        with self._lock:
+            self.ensure()
+            group = self._api("/proxies/" + GROUPS["shared"])
+            port = self.ports["system"]
+            process = psutil.Process(self.proc.pid)
+            if group.get("now") != self._state["choices"]["shared"] or not any(
+                c.status == psutil.CONN_LISTEN and c.laddr == (HOST, port)
+                for c in process.net_connections("tcp")
+            ):
+                raise ProxyError("系统代理入口尚未就绪。")
+            return f"{HOST}:{port}", [process.pid, process.create_time()]
 
     def ensure(self):
         with self._lock:
@@ -333,7 +356,7 @@ class EmbeddedProxy:
                 raise ProxyError("配置已更新，请重新测速。")
             self.ensure()
             secret = self._secret
-        query = urlencode({"url": "https://www.gstatic.com/generate_204", "timeout": 5000})
+        query = urlencode({"url": DELAY_URL, "timeout": 5000})
 
         def probe(name):
             path = "/proxies/" + quote(name, safe="") + "/delay?" + query

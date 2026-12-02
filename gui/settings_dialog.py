@@ -1,10 +1,11 @@
 import threading
+from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import filedialog
 import customtkinter as ctk
 from typing import Callable, Optional
 
-from core.config_manager import ConfigManager
+from core.config_manager import ConfigManager, DEFAULT_CONFIG
 from core.proxy_prober import probe_tcp_port, scan_available_proxies
 from gui.dialog_base import DialogSurface, ask_confirmation, page_header, show_message
 from gui.theme import *  # noqa: F401,F403 - shared design tokens
@@ -351,10 +352,7 @@ class SettingsDialog(DialogSurface):
 
     def _reset_defaults(self):
         if ask_confirmation(self, "恢复默认配置", "是否重置所有配置为默认值？"):
-            self.config_mgr.reset_to_defaults()
-            self._close()
-            if self.on_save_callback:
-                self.on_save_callback()
+            self._commit(deepcopy(DEFAULT_CONFIG))
 
     def _save_config(self):
         try:
@@ -366,7 +364,7 @@ class SettingsDialog(DialogSurface):
             self.port_entry.focus_set()
             return
 
-        cfg = self.config_mgr.config
+        cfg = self.config_mgr.snapshot()
         cfg["proxy"]["host"] = self.host_entry.get().strip() or "127.0.0.1"
         cfg["proxy"]["port"] = port
         cfg["proxy"]["preset"] = self.preset_combo.get()
@@ -383,9 +381,13 @@ class SettingsDialog(DialogSurface):
         cfg["launcher"]["check_clash_before_launch"] = self.check_clash_var.get()
         cfg["launcher"]["start_minimized"] = self.start_minimized_var.get()
 
-        if self.config_mgr.save():
+        self._commit(cfg)
+
+    def _commit(self, cfg):
+        def done():
             if self.on_save_callback:
                 self.on_save_callback()
-            self._close()
-        else:
-            show_message(self, "保存失败", "无法保存配置文件到磁盘，请检查目录权限。")
+            if self.winfo_exists():
+                self._close()
+        self._parent.global_proxy.save_config(cfg, done,
+            lambda msg: show_message(self if self.winfo_exists() else self._parent, "保存失败", msg))

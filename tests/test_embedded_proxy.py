@@ -111,9 +111,12 @@ class RealCoreTests(unittest.TestCase):
         self.assertEqual(self.routes(), ("A", "A"))
         self.core.select("codex", "B")
         self.assertEqual(self.routes(), ("B", "A"))
+        self.assertEqual(self.route("system"), "A")
         self.core.select("shared", "B")
         self.core.select("antigravity", "A")
         self.assertEqual(self.routes(), ("B", "A"))
+        self.assertEqual(self.route("system"), "B")
+        self.assertEqual(self.core.system_endpoint()[0], f"127.0.0.1:{self.core.ports['system']}")
         self.core.select("antigravity", None)
         self.assertEqual(self.routes(), ("B", "B"))
         self.assertEqual(self.core.proc.pid, pid)
@@ -189,6 +192,9 @@ class RealCoreTests(unittest.TestCase):
         self.core.install(file=self.file)
         pid = self.core.proc.pid
         self.assertTrue(engine.supervisor.register_launch("codex", proc.pid, str(exe), engine.proxy_url("codex")))
+        # Use a disposable lease directory even when the developer's real
+        # launcher is running or has left a recovery journal.
+        self.stack.enter_context(patch.dict(os.environ, LOCALAPPDATA=str(self.root / "user")))
         with patch("gui.main_window.ConfigManager", return_value=cfg), patch("gui.main_window.LauncherEngine", return_value=engine):
             app = MainWindow(start_services=False)
         try:

@@ -185,6 +185,8 @@ class NodePicker(ProxyDialog):
             result = "测速中…"
         elif actual in p["waiting"]:
             result = "排队中"
+        elif actual in p["unavailable"]:
+            result = "失败"
         elif not record:
             result = "未测速"
         else:
@@ -317,6 +319,7 @@ class NodePicker(ProxyDialog):
 class ProfileDialog(ProxyDialog):
     def __init__(self, host):
         super().__init__(host, "代理配置")
+        self.enable_after_import = False
         page_header(self, "代理配置", "network")
         self.profiles, active = clash_profiles()
         self.operation = None
@@ -383,16 +386,22 @@ class ProfileDialog(ProxyDialog):
                 self.run(self.backend.ensure, lambda _: self.switch("builtin"))
 
     def switch(self, mode):
-        cfg = self.host.config_mgr
-        old = cfg.config["proxy"]["mode"]
-        cfg.config["proxy"]["mode"] = mode
-        if not cfg.save():
-            cfg.config["proxy"]["mode"] = old
-            self.status.configure(text="无法保存代理模式，请检查目录权限。", text_color=COLOR_ERROR_TEXT)
-            return
-        self.sync()
-        self.host._update_preset_display()
-        self.host._request_lightweight_refresh()
+        candidate = self.host.config_mgr.snapshot()
+        candidate["proxy"]["mode"] = mode
+        self.busy = True
+        def done():
+            self.busy = False
+            self.sync()
+            self.host._update_preset_display()
+            self.host._request_lightweight_refresh()
+            if self.enable_after_import and mode == "builtin":
+                self.enable_after_import = False
+                self.close()
+                self.host.global_proxy.enable()
+        def failed(message):
+            self.busy = False
+            self.status.configure(text=message, text_color=COLOR_ERROR_TEXT)
+        self.host.global_proxy.save_config(candidate, done, failed)
 
     def start(self, operation, **initial):
         if self.busy:

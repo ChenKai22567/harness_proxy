@@ -11,9 +11,12 @@ from core.config_manager import (
     get_resource_path,
 )
 from core.launcher_engine import LauncherEngine
+from core.node_delays import DELAY_URL
+from core.proxy_prober import probe_https_via_proxy
 from gui.proxy_dialog import NodePicker, ProfileDialog
 from gui.icons import application_icon
 from gui.shell_icons import WindowIcons
+from gui.system_proxy_row import SystemProxyRow
 from core.process_detector import get_process_snapshot_entries, process_map_from_entries
 from core.single_instance import start_wakeup_server
 from gui.dialog_base import ask_confirmation, show_message
@@ -38,8 +41,23 @@ ctk.DrawEngine.preferred_drawing_method = "polygon_shapes"
 
 MAX_VISIBLE_LOG_LINES = 600
 MIN_WINDOW_WIDTH = 620
-MIN_WINDOW_HEIGHT = 398
+MIN_WINDOW_HEIGHT = 436
+NODE_BUTTON_WIDTH = 86
+NODE_BUTTON_HEIGHT = 24
 APP_NAMES = {"antigravity": "Antigravity", "codex": "Codex (ChatGPT)"}
+
+
+def _node_caption(button, name):
+    font = button.cget("font")
+    available = NODE_BUTTON_WIDTH - 16
+    if font.measure(name) <= available:
+        return name
+    prefix = ""
+    for char in name:
+        if font.measure(prefix + char + "…") > available:
+            break
+        prefix += char
+    return prefix + "…"
 
 
 class ApplicationCard(ctk.CTkFrame):
@@ -66,7 +84,8 @@ class ApplicationCard(ctk.CTkFrame):
         self.badge.pack(side="left", padx=(10, 0))
         details = ctk.CTkFrame(self, fg_color="transparent")
         details.grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=(0, 14))
-        self.node_button = ActionButton(details, text="跟随共用", kind="accent", width=86, height=24, command=choose_node)
+        self.node_button = ActionButton(details, text="跟随共用", kind="accent", width=NODE_BUTTON_WIDTH,
+                                      height=NODE_BUTTON_HEIGHT, command=choose_node)
         self.summary = ctk.CTkLabel(
             details, text="正在读取运行状态…", anchor="w", height=22,
             text_color=COLOR_TEXT_MUTED, font=ctk.CTkFont(family=FONT_FAMILY, size=12),
@@ -168,6 +187,9 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         self._exit_timer = None
         self._profile_dialog = None
         self._picker = None
+        self._external_delays = {}
+        self._external_probe = None
+        self._delay_snapshot = None
         self._manual_refresh_in_flight = False
         self._executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="harness-worker")
         self._monitor_started = False
@@ -184,7 +206,7 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         self.title("")
         self.iconname("Harness 代理启动")
         self._window_icons = WindowIcons(self.icon_ico)
-        self.geometry("660x404")
+        self.geometry("660x442")
         self.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
         self.configure(fg_color=COLOR_BG)
 
@@ -213,6 +235,7 @@ class MainWindow(OpaqueWindow, ctk.CTk):
 
         # Build UI
         self._build_ui()
+        self.after(400, self._watch_delay)
         self.after(50, self._drain_ui_queue)
 
         # Initialize Tray Manager
@@ -225,9 +248,13 @@ class MainWindow(OpaqueWindow, ctk.CTk):
                 on_launch_antigravity=lambda: self._async_action(self.engine.launch_antigravity, "antigravity"),
                 on_launch_codex=lambda: self._async_action(self.engine.launch_codex, "codex"),
                 on_launch_all=lambda: self._async_action(self.engine.launch_all),
-                on_stop_all=lambda: self._async_action(self.engine.stop_all)
+                on_stop_all=lambda: self._async_action(self.engine.stop_all),
+                on_system_proxy=lambda: self._dispatch_ui(self.global_proxy.toggle),
+                system_proxy_state=lambda: (self.global_proxy.active, self.global_proxy.busy),
             )
             self.tray.start()
+            if allow_process_control:
+                self.after_idle(lambda: self.global_proxy.poll(check_legacy=True))
 
         # Intercept window close
         self.protocol("WM_DELETE_WINDOW", self._on_window_close)
@@ -348,22 +375,22 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         )
         proxy.grid(row=1, column=0, sticky="ew", padx=WINDOW_PADDING, pady=(0, SECTION_GAP))
         proxy.grid_columnconfigure(3, weight=1)
+        proxy.grid_rowconfigure((0, 2), weight=1, uniform="proxy_rows")
         self.proxy_title = ctk.CTkLabel(
             proxy, text="代理端口", text_color=COLOR_TEXT_PRIMARY,
             font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"),
         )
-        self.proxy_title.grid(row=0, column=0, padx=(CARD_PADDING, 8), pady=14)
+        self.proxy_title.grid(row=0, column=0, padx=(CARD_PADDING, 0))
         self.proxy_addr_badge = ctk.CTkLabel(
             proxy, text="—", anchor="w", text_color=COLOR_TEXT_SECTION,
             font=ctk.CTkFont(family="Consolas", size=11),
         )
-        self.proxy_addr_badge.grid(row=0, column=1, sticky="w")
         self.proxy_status_badge = ctk.CTkLabel(
-            proxy, text="检测中", width=108, height=24, corner_radius=5,
+            proxy, text="检测中", width=62, height=24, corner_radius=5,
             fg_color=COLOR_INACTIVE_BG, text_color=COLOR_INACTIVE_TEXT,
             font=ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold"),
         )
-        self.proxy_status_badge.grid(row=0, column=2, padx=(8, 0))
+        self.proxy_status_badge.grid(row=0, column=2, padx=(12, 0))
         self.preset_label = ctk.CTkLabel(
             proxy, text="预设", text_color=COLOR_TEXT_MUTED,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12),
@@ -373,8 +400,16 @@ class MainWindow(OpaqueWindow, ctk.CTk):
             proxy, values=[item["name"] for item in self.config_mgr.config.get("presets", [])],
             command=self._on_preset_quick_switch, width=180,
         )
-        self.shared_button = ActionButton(proxy, text="选择共用节点", width=170, kind="accent",
+        self.shared_button = ActionButton(proxy, text="选择节点", width=NODE_BUTTON_WIDTH, height=NODE_BUTTON_HEIGHT, kind="accent",
                                           command=lambda: self._choose_node("shared"))
+        self.delay_btn = ActionButton(proxy, text="测延迟", width=NODE_BUTTON_WIDTH, height=NODE_BUTTON_HEIGHT,
+                                     command=self._measure_delay)
+        self.delay_btn.grid(row=0, column=6, padx=(8, CARD_PADDING))
+        ctk.CTkFrame(proxy, height=1, fg_color=COLOR_CARD_BORDER, corner_radius=0).grid(
+            row=1, column=0, columnspan=7, sticky="ew", padx=CARD_PADDING)
+        self.global_proxy = SystemProxyRow(proxy, self)
+        self.global_proxy.grid(row=2, column=0, columnspan=7, sticky="ew",
+                               padx=(CARD_PADDING, CARD_PADDING - 5), pady=9)
 
         app_list = ctk.CTkFrame(self, fg_color="transparent")
         app_list.grid(row=2, column=0, sticky="ew", padx=WINDOW_PADDING)
@@ -441,22 +476,91 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         self.preset_label.configure(text="共用节点" if builtin else "预设")
         if builtin:
             self.preset_combo.grid_forget()
-            self.shared_button.grid(row=0, column=5, padx=(0, CARD_PADDING), pady=14)
+            self.preset_label.grid()
+            self.proxy_addr_badge.grid_remove()
+            self.shared_button.grid(row=0, column=5)
             name = view["choices"].get("shared") or "导入节点…"
-            self.shared_button.configure(text=name if len(name) <= 17 else name[:16] + "…")
+            self.shared_button.configure(text=_node_caption(self.shared_button, name))
         else:
             self.shared_button.grid_forget()
-            self.preset_combo.grid(row=0, column=5, padx=(0, CARD_PADDING), pady=14)
+            self.preset_label.grid_remove()
+            self.proxy_addr_badge.grid(row=0, column=1, sticky="w", padx=(8, 0))
+            self.preset_combo.grid(row=0, column=5)
         for key, card in self.app_cards.items():
             if builtin:
                 name = view["choices"].get(key) or "跟随共用"
-                card.node_button.configure(text=name if len(name) <= 10 else name[:9] + "…")
+                card.node_button.configure(text=_node_caption(card.node_button, name))
                 if not card.node_button.winfo_manager():
                     card.node_button.pack(side="left", before=card.summary, padx=(0, 7))
             else:
                 card.node_button.pack_forget()
         preset = self.config_mgr.config["proxy"].get("preset", "")
         self.preset_combo.set(preset if preset in self.preset_combo.cget("values") else "自定义")
+        self.global_proxy.render()
+        self._show_delay()
+
+    def _watch_delay(self):
+        if self.is_window_visible:
+            self._show_delay()
+        self.after(400 if self.is_window_visible else 1500, self._watch_delay)
+
+    def _show_delay(self):
+        if self.engine.builtin:
+            core = self.engine.embedded
+            name = core.shared_node
+            revision = self._delay_snapshot["revision"] if self._delay_snapshot else None
+            snapshot = core.delays.snapshot(revision)
+            if snapshot is not None:
+                self._delay_snapshot = snapshot
+            progress = self._delay_snapshot
+            value = progress["records"].get(name, (None,))[0]
+            busy = progress["busy"]
+            measuring = name in progress["active"] or name in progress["waiting"]
+            if name in progress["unavailable"]:
+                value = "failed"
+        else:
+            endpoint = self.engine.endpoint("codex")
+            busy = self._external_probe is not None
+            measuring = self._external_probe == endpoint
+            value = self._external_delays.get(endpoint)
+        if measuring:
+            text = "测速中…"
+        elif isinstance(value, int):
+            text = f"延迟 {value} ms"
+        else:
+            text = {"failed": "失败 · 重测", "timeout": "超时 · 重测"}.get(value, "测延迟")
+        state = "disabled" if busy else "normal"
+        if self.delay_btn.cget("text") != text or self.delay_btn.cget("state") != state:
+            self.delay_btn.configure(text=text, state=state)
+
+    def _measure_delay(self):
+        if self.engine.builtin:
+            core = self.engine.embedded
+            node = core.shared_node
+            if node is None:
+                self._open_proxy_config()
+            else:
+                core.start_delays(self._executor, node)
+        elif self._external_probe is None:
+            endpoint = self.engine.endpoint("codex")
+            self._external_probe = endpoint
+            def measure():
+                try:
+                    result = probe_https_via_proxy(*endpoint, timeout_ms=5000, url=DELAY_URL)
+                    last = result.stages[-1]
+                    if result.received_http_response and last.status_code == 204:
+                        value = max(1, round(sum(s.elapsed_ms for s in result.stages)))
+                    else:
+                        value = "timeout" if last.message == "超时" else "failed"
+                except (OSError, ValueError):
+                    value = "failed"
+                self._dispatch_ui(lambda: finish(value))
+            def finish(value):
+                self._external_probe = None
+                self._external_delays[endpoint] = value
+                self._show_delay()
+            self._executor.submit(measure)
+        self._show_delay()
 
     def _open_proxy_config(self):
         if self._profile_dialog is not None and self._profile_dialog.winfo_exists():
@@ -524,14 +628,15 @@ class MainWindow(OpaqueWindow, ctk.CTk):
     def _apply_status_updates(self, host, port, proxy_ok, latency, msg, anti_info, codex_info):
         self._latest_app_info["antigravity"] = dict(anti_info)
         self._latest_app_info["codex"] = dict(codex_info)
-        proxy_signature = (host, port, proxy_ok, latency if proxy_ok else msg)
+        proxy_signature = (self.engine.builtin, host, port, proxy_ok, latency if proxy_ok else msg)
         if proxy_signature != self._last_proxy_status:
             self._last_proxy_status = proxy_signature
-            address = "本机双入口" if self.engine.builtin else f"{host}:{port}"
-            self.proxy_addr_badge.configure(text=address if len(address) <= 21 else address[:20] + "…")
+            if not self.engine.builtin:
+                address = f"{host}:{port}"
+                self.proxy_addr_badge.configure(text=address if len(address) <= 18 else address[:17] + "…")
             if proxy_ok:
                 self.proxy_status_badge.configure(
-                    text=f"监听中 · {latency:.1f} ms", text_color=COLOR_SUCCESS_TEXT,
+                    text="监听中", text_color=COLOR_SUCCESS_TEXT,
                     fg_color=COLOR_SUCCESS_BG,
                 )
             else:
@@ -776,12 +881,12 @@ class MainWindow(OpaqueWindow, ctk.CTk):
     def _on_preset_quick_switch(self, choice: str):
         for p in self.config_mgr.config.get("presets", []):
             if p["name"] == choice:
-                self.config_mgr.config["proxy"]["host"] = p.get("host", "127.0.0.1")
-                self.config_mgr.config["proxy"]["port"] = p.get("port", 7890)
-                self.config_mgr.config["proxy"]["preset"] = choice
-                self.config_mgr.save()
-                self.engine.log(f"已快速切换代理预设: {choice} ({p.get('host', '127.0.0.1')}:{p.get('port', 7890)})", "INFO")
-                self._manual_refresh()
+                candidate = self.config_mgr.snapshot()
+                candidate["proxy"].update(host=p.get("host", "127.0.0.1"),
+                                          port=p.get("port", 7890), preset=choice)
+                self._update_preset_display()
+                self.global_proxy.save_config(candidate, self._on_settings_saved,
+                                              lambda msg: show_message(self, "切换预设失败", msg))
                 break
 
     def _open_diagnostics(self, app_id):
@@ -934,13 +1039,26 @@ class MainWindow(OpaqueWindow, ctk.CTk):
         finally:
             self._restore_pending = False
 
-    def _force_exit_app(self):
+    def _force_exit_app(self, system_checked=False):
         if threading.get_ident() != self._ui_thread_id:
             self._dispatch_ui(self._force_exit_app)
             return
         if self._exit_timer is not None:
             self.after_cancel(self._exit_timer)
         self._exit_timer = None
+        if self.global_proxy.prompt is not None:
+            self.global_proxy.prompt.destroy()
+        if (not system_checked and self.engine.allow_process_control and not self.global_proxy.busy
+                and self.global_proxy.backend.path.exists()):
+            self._exit_pending = True
+            def retry_exit():
+                if self._exit_pending:
+                    self._force_exit_app(system_checked=True)
+            def restore_failed(message):
+                self._restore_from_tray()
+                show_message(self, "恢复系统代理失败", message)
+            self.global_proxy.release(retry_exit, restore_failed, exiting=True)
+            return
         if self._proxy_tasks or self._actions_in_flight or (
             self.engine.embedded.running and any(self.engine.uses_embedded(key) for key in APP_NAMES)
         ):

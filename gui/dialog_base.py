@@ -80,7 +80,7 @@ def replace_content(previous, prepared):
 
 
 class Prompt(DialogSurface):
-    def __init__(self, parent, title: str, message: str, confirm: bool):
+    def __init__(self, parent, title: str, message: str, confirm: bool, confirm_text="继续"):
         super().__init__(parent)
         self.confirmed = False
         self.iconname(title)
@@ -93,7 +93,7 @@ class Prompt(DialogSurface):
         actions = ctk.CTkFrame(self, fg_color="transparent")
         actions.pack(fill="x", padx=WINDOW_PADDING, pady=(SECTION_GAP, 16))
         primary = ActionButton(
-            actions, text="继续" if confirm else "确定", width=76, kind="primary",
+            actions, text=confirm_text if confirm else "确定", width=76, kind="primary",
             command=self._accept,
         )
         primary.pack(side="right")
@@ -115,8 +115,8 @@ class Prompt(DialogSurface):
         self.destroy()
 
 
-def ask_confirmation(owner, title: str, message: str) -> bool:
-    prompt = Prompt(owner, title, message, confirm=True)
+def ask_confirmation(owner, title: str, message: str, confirm_text="继续") -> bool:
+    prompt = Prompt(owner, title, message, confirm=True, confirm_text=confirm_text)
     prompt.wait_window()
     return prompt.confirmed
 

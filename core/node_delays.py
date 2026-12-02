@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from core.proxy_profiles import ProxyError
 
 PARALLEL_PROBES = 6
+DELAY_URL = "https://www.gstatic.com/generate_204"
 
 
 class NodeDelays:
@@ -32,6 +33,7 @@ class NodeDelays:
             self._busy = False
             self._waiting = set()
             self._active = set()
+            self._unavailable = set()
             self._completed = self._total = 0
             self._message = ""
 
@@ -40,6 +42,7 @@ class NodeDelays:
             if self._revision == since:
                 return None
             return dict(revision=self._revision, records=dict(self._records), busy=self._busy,
+                        unavailable=set(self._unavailable),
                         waiting=set(self._waiting), active=set(self._active), completed=self._completed,
                         total=self._total, message=self._message)
 
@@ -66,6 +69,7 @@ class NodeDelays:
             generation = self._generation
             self._busy = True
             self._waiting = set(queue)
+            self._unavailable.clear()
             self._active = set()
             self._total, self._completed = len(queue), 0
             self._message = ""
@@ -117,6 +121,8 @@ class NodeDelays:
             finally:
                 with self._lock:
                     if generation == self._generation:
+                        if message:
+                            self._unavailable.update(self._waiting)
                         self._busy = False
                         self._active.clear()
                         self._waiting.clear()

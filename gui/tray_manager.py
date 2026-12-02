@@ -38,6 +38,8 @@ class TrayManager:
         on_launch_codex: Optional[Callable[[], None]] = None,
         on_launch_all: Optional[Callable[[], None]] = None,
         on_stop_all: Optional[Callable[[], None]] = None,
+        on_system_proxy=None,
+        system_proxy_state=None,
     ):
         self.app_icon_path = app_icon_path
         self.on_show_window = on_show_window
@@ -46,6 +48,8 @@ class TrayManager:
         self.on_launch_codex = on_launch_codex
         self.on_launch_all = on_launch_all
         self.on_stop_all = on_stop_all
+        self.on_system_proxy = on_system_proxy
+        self.system_proxy_state = system_proxy_state
         self.icon: Optional[pystray.Icon] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -94,6 +98,12 @@ class TrayManager:
             menu_items.append(pystray.MenuItem("结束所有进程", lambda: self.on_stop_all()))
 
         menu_items.append(pystray.Menu.SEPARATOR)
+        if self.on_system_proxy:
+            menu_items.append(pystray.MenuItem(
+                "全局代理", lambda: self.on_system_proxy(),
+                checked=lambda _: self.system_proxy_state()[0],
+                enabled=lambda _: not self.system_proxy_state()[1],
+            ))
         menu_items.append(pystray.MenuItem("显示主窗口", lambda: self.on_show_window(), default=True))
         menu_items.append(pystray.MenuItem("退出程序", lambda: self.on_exit_app()))
 

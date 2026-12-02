@@ -21,6 +21,9 @@ from gui.theme import (
     COLOR_FOCUS,
     COLOR_INACTIVE_BG,
     COLOR_INACTIVE_TEXT,
+    COLOR_PRIMARY_BG,
+    COLOR_PRIMARY_HOVER,
+    COLOR_PRIMARY_BORDER,
     COLOR_TEXT_MUTED,
     COLOR_TEXT_PRIMARY,
     COLOR_TEXT_SUBTLE,
@@ -46,12 +49,78 @@ def _bind_activation(control, canvas, activate):
     canvas.bind("<space>", on_activate, add="+")
 
 
+class ProxySwitch(ctk.CTkFrame):
+    """Rasterise at the final monitor size so Windows never scales the thumb."""
+
+    def __init__(self, master, command):
+        super().__init__(master, width=48, height=30, fg_color=COLOR_CARD_BG, corner_radius=0)
+        self.command = command
+        self.active = self.busy = self.hovered = self.focused = False
+        self.canvas = tk.Canvas(self, highlightthickness=0, bd=0, bg=COLOR_CARD_BG)
+        self.canvas.place(relwidth=1, relheight=1)
+        self.canvas.configure(takefocus=lambda _: int(not self.busy), cursor="hand2")
+        self.canvas.bind("<Configure>", lambda _: self._paint())
+        for event, attr, value in (("<Enter>", "hovered", True), ("<Leave>", "hovered", False),
+                                   ("<FocusIn>", "focused", True), ("<FocusOut>", "focused", False)):
+            self.canvas.bind(event, lambda _, a=attr, v=value: self._flag(a, v))
+        for event in ("<ButtonRelease-1>", "<space>", "<Return>"):
+            self.canvas.bind(event, self._activate)
+
+    def _activate(self, _event):
+        if not self.busy:
+            self.command()
+        return "break"
+
+    def _flag(self, name, value):
+        setattr(self, name, value)
+        self._paint()
+
+    def display(self, active, busy):
+        if (active, busy) != (self.active, self.busy):
+            self.active, self.busy = active, busy
+            self.canvas.configure(cursor="arrow" if busy else "hand2")
+            self._paint()
+
+    def _paint(self):
+        width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
+        if min(width, height) < 8:
+            return
+        # Work in device pixels. Supersample curves only once, keeping the
+        # straight edges and stroke widths aligned to whole output pixels.
+        ss = 4
+        image = Image.new("RGB", (width * ss, height * ss), COLOR_CARD_BG)
+        draw = ImageDraw.Draw(image)
+        scale = min(width / 48, height / 30)
+        def px(n):
+            return max(1, round(n * scale))
+        h, w = px(20), px(38)
+        left, top = (width - w) // 2, (height - h) // 2
+        def capsule(x, y, w, h, fill, outline=None, stroke=1):
+            draw.rounded_rectangle((x * ss, y * ss, (x + w) * ss - 1, (y + h) * ss - 1),
+                                   radius=h * ss // 2, fill=fill, outline=outline, width=stroke * ss)
+        if self.focused:
+            gap = px(3)
+            capsule(left-gap, top-gap, w+2*gap, h+2*gap, COLOR_CARD_BG, COLOR_FOCUS, px(1))
+        fill = ("#80A6CD" if self.hovered else "#90B3D5") if self.active else "#E0E6ED"
+        border = "#85A8CA" if self.active else "#BBC7D4"
+        if self.busy:
+            fill, border = "#DFE5EC", COLOR_BORDER_STRONG
+        capsule(left, top, w, h, fill, border, px(1))
+        pad = px(2)
+        thumb = h - 2 * pad
+        x = left + (w - pad - thumb if self.active else pad)
+        capsule(x, top + pad, thumb, thumb, COLOR_CARD_BG, "#B1BECC" if not self.active else None, px(1))
+        self._image = ImageTk.PhotoImage(image.resize((width, height), Image.Resampling.LANCZOS), master=self.canvas)
+        self.canvas.delete("track")
+        self.canvas.create_image(0, 0, image=self._image, anchor="nw", tags="track")
+
+
 class ActionButton(ctk.CTkButton):
     """Launcher button with shared styling and a visible keyboard focus."""
 
     _styles = {
         "secondary": (COLOR_CARD_BG, COLOR_CARD_HOVER, COLOR_TEXT_PRIMARY, COLOR_CARD_BORDER),
-        "primary": (COLOR_ACCENT, COLOR_ACCENT_HOVER, COLOR_CARD_BG, COLOR_ACCENT),
+        "primary": (COLOR_PRIMARY_BG, COLOR_PRIMARY_HOVER, COLOR_ACCENT_HOVER, COLOR_PRIMARY_BORDER),
         "accent": (COLOR_ACCENT_SOFT, COLOR_CARD_HOVER, COLOR_ACCENT, COLOR_CARD_BORDER),
         "danger": (COLOR_ERROR_BG, COLOR_ERROR_HOVER, COLOR_ERROR_TEXT, COLOR_ERROR_BORDER),
     }
@@ -73,14 +142,13 @@ class ActionButton(ctk.CTkButton):
             )
         super().__init__(master, **kwargs)
         _bind_activation(self, self._canvas, self.invoke)
-        focused_border = "#B3CFFF" if kind == "primary" else COLOR_FOCUS
-        self._canvas.bind("<FocusIn>", lambda _event: self.configure(border_color=focused_border), add="+")
+        self._canvas.bind("<FocusIn>", lambda _event: self.configure(border_color=COLOR_FOCUS), add="+")
         self._canvas.bind("<FocusOut>", lambda _event: self.configure(border_color=kwargs["border_color"]), add="+")
 
     def configure(self, require_redraw=False, **kwargs):
         state = kwargs.get("state")
         if self._kind == "primary" and state is not None:
-            kwargs.setdefault("fg_color", COLOR_INACTIVE_BG if state == tk.DISABLED else COLOR_ACCENT)
+            kwargs.setdefault("fg_color", COLOR_INACTIVE_BG if state == tk.DISABLED else COLOR_PRIMARY_BG)
             kwargs.setdefault("border_width", 0 if state == tk.DISABLED else 1)
         super().configure(require_redraw=require_redraw, **kwargs)
 

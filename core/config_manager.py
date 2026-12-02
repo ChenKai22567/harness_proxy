@@ -145,27 +145,36 @@ class ConfigManager:
         port = self.config["proxy"]["port"]
         return f"http://{host}:{port}"
 
-    def get_proxy_bypass_for_env(self) -> str:
+    @staticmethod
+    def _bypass_items(proxy):
         # Local authentication callbacks and the desktop's own services must
         # stay local even when a custom bypass list omits loopback addresses.
-        raw = self.config["proxy"].get("bypass", "localhost,127.0.0.1,::1") or ""
+        raw = proxy.get("bypass") or ""
         items = [part.strip() for part in str(raw).replace(";", ",").split(",") if part.strip()]
         for required in ("localhost", "127.0.0.1", "::1"):
             if required not in items:
                 items.append(required)
-        return ",".join(dict.fromkeys(items))
+        return list(dict.fromkeys(items))
+
+    def get_proxy_bypass_for_env(self) -> str:
+        return ",".join(self._bypass_items(self.config["proxy"]))
+
+    @classmethod
+    def windows_bypass(cls, proxy):
+        return ";".join("[::1]" if item == "::1" else item for item in cls._bypass_items(proxy))
 
     def get_proxy_bypass_for_chromium(self) -> str:
-        # Chromium expects semicolons
-        bypass = self.get_proxy_bypass_for_env()
-        items = [x.strip() for x in bypass.replace(";", ",").split(",") if x.strip()]
-        fixed = []
-        for item in items:
-            if item == "::1":
-                fixed.append("[::1]")
-            else:
-                fixed.append(item)
-        return ";".join(fixed)
+        return self.windows_bypass(self.config["proxy"])
+
+    def save_candidate(self, before, candidate):
+        """Reject a stale settings form if another operation saved during the probe."""
+        with self._lock:
+            if self.config != before:
+                raise ValueError("配置刚刚发生变化，请重新保存。")
+            self.config = candidate
+            if not self.save():
+                self.config = before
+                raise OSError("无法保存配置文件。")
 
     def _deep_merge(self, default_dict: dict, user_dict: dict) -> dict:
         result = json.loads(json.dumps(default_dict))

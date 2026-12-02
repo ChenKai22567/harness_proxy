@@ -22,6 +22,12 @@ from core.single_instance import SingleInstanceGuard, notify_existing_instance
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--watch-system-proxy":
+        import uuid
+        from core.system_proxy import SystemProxy
+        token = uuid.UUID(sys.argv[2]).hex
+        SystemProxy().watch(token)
+        return
     guard = SingleInstanceGuard()
 
     # The mutex prevents duplicate background/tray instances even if the TCP

@@ -203,7 +203,7 @@ class DiagnosticDialog(DialogSurface):
         self._row(config, "代理模式", process.get("proxy_mode") or "未知")
         system_proxy = process.get("system_proxy", {})
         if system_proxy.get("enabled"):
-            self._row(config, "Windows 代理", system_proxy.get("server") or "已开启")
+            self._row(config, "Windows 代理", "已开启")
         self._show_process(process)
 
     def _show_antigravity(self, result):

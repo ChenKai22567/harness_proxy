@@ -456,7 +456,7 @@ class WindowLifecycleTests(unittest.TestCase):
         try:
             app.update()
             dpi = ScalingTracker.get_window_dpi_scaling(app)
-            for scale in (1.0, 1.5):
+            for scale in (1.0, 1.25, 1.5):
                 with self.subTest(scale=scale):
                     ctk.set_widget_scaling(scale / dpi)
                     ctk.set_window_scaling(scale / dpi)
@@ -467,6 +467,26 @@ class WindowLifecycleTests(unittest.TestCase):
                     )
                     app.update()
                     self.assertAlmostEqual(app.winfo_width(), MIN_WINDOW_WIDTH * scale, delta=2)
+                    panel = app.global_proxy.master
+                    self.assertEqual(panel.grid_bbox(0, 0)[3], panel.grid_bbox(0, 2)[3])
+                    app.config_mgr.config["proxy"]["mode"] = "builtin"
+                    with mock.patch.object(app.engine.embedded, "view", return_value={
+                        "choices": {"shared": "香港 · 一个特别长的节点名称 · 001"},
+                    }):
+                        app._update_preset_display()
+                        app.update()
+                        self.assertTrue(app.shared_button.cget("text").endswith("…"))
+                        reference = app.app_cards["codex"].node_button
+                        for button in (app.shared_button, app.delay_btn):
+                            self.assertEqual(button.winfo_width(), reference.winfo_width())
+                            self.assertEqual(button.winfo_height(), reference.winfo_height())
+                        top, bottom = (panel.grid_bbox(0, row)[3] for row in (0, 2))
+                        self.assertEqual(top, bottom)
+                        self.assertGreaterEqual(top - reference.winfo_height(), 18 * scale)
+                        self.assertEqual(app.shared_button.winfo_rooty(), app.delay_btn.winfo_rooty())
+                    app.config_mgr.config["proxy"]["mode"] = "external"
+                    app._update_preset_display()
+                    app.update()
                     self.assertEqual(app.title(), "")
                     buttons = (app.launch_all_btn, app.stop_all_btn, app.toggle_log_btn)
                     before = [(b.winfo_rootx(), b.winfo_rooty()) for b in buttons]
@@ -474,7 +494,8 @@ class WindowLifecycleTests(unittest.TestCase):
                         app.toggle_log_btn.invoke()
                         app.update()
                         self.assertEqual([(b.winfo_rootx(), b.winfo_rooty()) for b in buttons], before)
-                    controls = [app.preset_combo, app.toggle_log_btn, app.stop_all_btn]
+                    controls = [app.preset_combo, app.delay_btn, app.global_proxy.switch, app.global_proxy.download,
+                                app.toggle_log_btn, app.stop_all_btn]
                     for card in app.app_cards.values():
                         self.assertEqual(card.cget("corner_radius"), CARD_RADIUS)
                         self.assertEqual(card.more_btn.cget("corner_radius"), BUTTON_RADIUS)
